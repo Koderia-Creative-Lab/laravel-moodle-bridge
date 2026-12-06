@@ -3,6 +3,7 @@
 namespace KoderiaCreativeLab\MoodleBridge\Tests;
 
 use Illuminate\Support\Facades\Http;
+use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleInstallCommand;
 use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleSetupCommand;
 use KoderiaCreativeLab\MoodleBridge\MoodleBridgeServiceProvider;
 use KoderiaCreativeLab\MoodleBridge\Services\MoodleService;
@@ -59,5 +60,23 @@ class MoodleServiceTest extends TestCase
         $this->assertStringContainsString("core_cohort_create_cohorts", $script);
         $this->assertStringContainsString("external_tokens", $script);
         $this->assertStringContainsString("auth_userkey", $script);
+    }
+
+    public function test_install_command_resolves_model_tables_and_builds_migration(): void
+    {
+        $command = new MoodleInstallCommand();
+
+        $userTables   = $command->resolveModelTables('Student, Staff');
+        $courseTables = $command->resolveModelTables('CoursePerProgrammePerAcademicSession');
+
+        $this->assertSame(['students', 'staff'], $userTables);
+        $this->assertSame(['course_per_programme_per_academic_sessions'], $courseTables);
+
+        $migration = $command->buildMigrationStub($userTables, $courseTables);
+        $this->assertStringContainsString('moodle_department_level_mappings', $migration);
+        $this->assertStringContainsString('moodle_user_id', $migration);
+        $this->assertStringContainsString('moodle_user_key', $migration);
+        $this->assertStringContainsString('moodle_key_expires_at', $migration);
+        $this->assertStringContainsString('moodle_course_id', $migration);
     }
 }

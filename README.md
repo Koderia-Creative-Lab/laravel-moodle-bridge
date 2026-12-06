@@ -2,19 +2,14 @@
 
 A Laravel package for integrating Moodle LMS (REST API, Cohort sync, Course tree provisioning, User management, Grades, and `auth_userkey` SSO), including an interactive SSH setup command that configures Moodle automatically.
 
-## Installation
+## Installation & Model Migrations
 
 ```bash
 composer require koderia-creative-lab/laravel-moodle-bridge
+php artisan moodle:install
 ```
 
-Publish config and migration:
-
-```bash
-php artisan vendor:publish --tag=moodle-config
-php artisan vendor:publish --tag=moodle-migrations
-php artisan migrate
-```
+`moodle:install` publishes `config/moodle.php`, asks for your Moodle user model(s) (e.g. `Student,Staff`) and course/offering model (e.g. `CoursePerProgrammePerAcademicSession`), generates an additive migration (`moodle_department_level_mappings`, `moodle_user_id`, `moodle_user_key`, `moodle_key_expires_at`, `moodle_course_id`), and runs `php artisan migrate`.
 
 ## Automated Moodle Server Setup (via SSH)
 

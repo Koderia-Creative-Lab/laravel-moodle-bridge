@@ -3,6 +3,7 @@
 namespace KoderiaCreativeLab\MoodleBridge;
 
 use Illuminate\Support\ServiceProvider;
+use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleInstallCommand;
 use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleSetupCommand;
 use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleTestCommand;
 use KoderiaCreativeLab\MoodleBridge\Services\MoodleService;
@@ -33,6 +34,7 @@ class MoodleBridgeServiceProvider extends ServiceProvider
             ], 'moodle-migrations');
 
             $this->commands([
+                MoodleInstallCommand::class,
                 MoodleSetupCommand::class,
                 MoodleTestCommand::class,
             ]);

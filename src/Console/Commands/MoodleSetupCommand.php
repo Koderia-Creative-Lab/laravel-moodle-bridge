@@ -23,6 +23,10 @@ class MoodleSetupCommand extends Command
 
     public function handle(): int
     {
+        if ($this->confirm('Generate and run Laravel migrations for your Moodle user/course models now?', true)) {
+            $this->call('moodle:install');
+        }
+
         $host        = $this->option('host') ?: $this->ask('Moodle SSH Host (IP or domain)');
         $port        = (int) ($this->option('port') ?: $this->ask('SSH Port', '22'));
         $sshUser     = $this->option('user') ?: $this->ask('SSH Username', 'root');

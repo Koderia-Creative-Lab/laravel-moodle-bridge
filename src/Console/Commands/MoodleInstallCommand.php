@@ -1,0 +1,185 @@
+<?php
+
+namespace KoderiaCreativeLab\MoodleBridge\Console\Commands;
+
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Str;
+
+class MoodleInstallCommand extends Command
+{
+    protected $signature = 'moodle:install
+                            {--user-models= : Comma-separated user model names (e.g. Student,Staff)}
+                            {--course-model= : Course/offering model name for moodle_course_id (e.g. CoursePerProgrammePerAcademicSession)}
+                            {--migrate : Automatically run php artisan migrate after generating}';
+
+    protected $description = 'Publish Moodle Bridge config, generate additive migrations for your chosen models, and run migrations.';
+
+    public function handle(): int
+    {
+        $this->call('vendor:publish', [
+            '--tag' => 'moodle-config',
+        ]);
+
+        $userModelsInput = $this->option('user-models')
+            ?: $this->ask('Which model(s) represent Moodle users (comma-separated)?', 'Student,Staff');
+
+        $courseModelInput = $this->option('course-model')
+            ?: $this->ask('Which model represents courses/offerings to store moodle_course_id (leave blank to skip)?', 'CoursePerProgrammePerAcademicSession');
+
+        $userTables   = $this->resolveModelTables($userModelsInput);
+        $courseTables = $this->resolveModelTables($courseModelInput);
+
+        if (empty($userTables) && empty($courseTables)) {
+            $this->warn('No valid models/tables resolved. Only generating moodle_department_level_mappings migration.');
+        }
+
+        $migrationContent = $this->buildMigrationStub($userTables, $courseTables);
+        $fileName         = date('Y_m_d_His') . '_add_moodle_bridge_columns_and_mappings.php';
+        $migrationPath    = database_path('migrations/' . $fileName);
+
+        File::ensureDirectoryExists(dirname($migrationPath));
+        File::put($migrationPath, $migrationContent);
+
+        $this->info("Generated migration: database/migrations/{$fileName}");
+
+        if ($this->option('migrate') || $this->confirm('Run php artisan migrate now?', true)) {
+            $this->call('migrate');
+        }
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * Resolve comma-separated model names or FQCNs into their database table names.
+     *
+     * @return array<int, string>
+     */
+    public function resolveModelTables(?string $input): array
+    {
+        if (empty(trim((string) $input))) {
+            return [];
+        }
+
+        $tables = [];
+        foreach (array_filter(array_map('trim', explode(',', (string) $input))) as $modelInput) {
+            $fqcn = str_contains($modelInput, '\\')
+                ? $modelInput
+                : 'App\\Models\\' . ltrim($modelInput, '\\');
+
+            if (class_exists($fqcn)) {
+                $instance = new $fqcn();
+                if (method_exists($instance, 'getTable')) {
+                    $tables[] = $instance->getTable();
+                    continue;
+                }
+            }
+
+            $tables[] = Str::snake(Str::pluralStudly(class_basename($modelInput)));
+        }
+
+        return array_values(array_unique($tables));
+    }
+
+    /**
+     * Generate an idempotent, additive Laravel migration for the resolved tables.
+     *
+     * @param  array<int, string>  $userTables
+     * @param  array<int, string>  $courseTables
+     */
+    public function buildMigrationStub(array $userTables, array $courseTables): string
+    {
+        $userTablesExport   = var_export(array_values($userTables), true);
+        $courseTablesExport = var_export(array_values($courseTables), true);
+
+        return <<<PHP
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    protected array \$userTables = {$userTablesExport};
+
+    protected array \$courseTables = {$courseTablesExport};
+
+    public function up(): void
+    {
+        if (!Schema::hasTable('moodle_department_level_mappings')) {
+            Schema::create('moodle_department_level_mappings', function (Blueprint \$table) {
+                \$table->id();
+                \$table->unsignedBigInteger('department_id')->default(0)->index();
+                \$table->unsignedBigInteger('programme_id')->index();
+                \$table->unsignedBigInteger('level_id')->index();
+                \$table->string('session_slug')->index();
+                \$table->unsignedBigInteger('moodle_category_id');
+                \$table->string('moodle_path');
+                \$table->timestamps();
+            });
+        }
+
+        foreach (\$this->userTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                if (!Schema::hasColumn(\$tableName, 'moodle_user_id')) {
+                    \$table->unsignedBigInteger('moodle_user_id')->nullable()->index();
+                }
+                if (!Schema::hasColumn(\$tableName, 'moodle_user_key')) {
+                    \$table->string('moodle_user_key')->nullable();
+                }
+                if (!Schema::hasColumn(\$tableName, 'moodle_key_expires_at')) {
+                    \$table->timestamp('moodle_key_expires_at')->nullable();
+                }
+            });
+        }
+
+        foreach (\$this->courseTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                if (!Schema::hasColumn(\$tableName, 'moodle_course_id')) {
+                    \$table->unsignedBigInteger('moodle_course_id')->nullable()->index();
+                }
+            });
+        }
+    }
+
+    public function down(): void
+    {
+        foreach (\$this->userTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                foreach (['moodle_user_id', 'moodle_user_key', 'moodle_key_expires_at'] as \$col) {
+                    if (Schema::hasColumn(\$tableName, \$col)) {
+                        \$table->dropColumn(\$col);
+                    }
+                }
+            });
+        }
+
+        foreach (\$this->courseTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                if (Schema::hasColumn(\$tableName, 'moodle_course_id')) {
+                    \$table->dropColumn('moodle_course_id');
+                }
+            });
+        }
+    }
+};
+PHP;
+    }
+}
