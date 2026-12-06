@@ -52,8 +52,10 @@ class MoodleInstallCommand extends Command
             $this->attachSyncTraitToModel($registrationModelInput);
         }
 
-        if ($this->option('migrate') || $this->confirm('Run php artisan migrate now?', true)) {
-            $this->call('migrate');
+        if ($this->option('migrate') || $this->confirm('Run the generated Moodle migration now?', true)) {
+            $this->call('migrate', [
+                '--path' => 'database/migrations/' . $fileName,
+            ]);
         }
 
         return self::SUCCESS;
