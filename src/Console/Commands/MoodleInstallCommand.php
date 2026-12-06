@@ -11,6 +11,7 @@ class MoodleInstallCommand extends Command
     protected $signature = 'moodle:install
                             {--user-models= : Comma-separated user model names (e.g. Student,Staff)}
                             {--course-model= : Course/offering model name for moodle_course_id (e.g. CoursePerProgrammePerAcademicSession)}
+                            {--registration-model= : Course registration model name to attach SyncsMoodleEnrollment (e.g. CourseRegistration)}
                             {--migrate : Automatically run php artisan migrate after generating}';
 
     protected $description = 'Publish Moodle Bridge config, generate additive migrations for your chosen models, and run migrations.';
@@ -27,14 +28,18 @@ class MoodleInstallCommand extends Command
         $courseModelInput = $this->option('course-model')
             ?: $this->ask('Which model represents courses/offerings to store moodle_course_id (leave blank to skip)?', 'CoursePerProgrammePerAcademicSession');
 
-        $userTables   = $this->resolveModelTables($userModelsInput);
-        $courseTables = $this->resolveModelTables($courseModelInput);
+        $registrationModelInput = $this->option('registration-model')
+            ?: $this->ask('Which model represents student course registrations for Moodle enroll/unenroll (leave blank to skip)?', 'CourseRegistration');
 
-        if (empty($userTables) && empty($courseTables)) {
+        $userTables         = $this->resolveModelTables($userModelsInput);
+        $courseTables       = $this->resolveModelTables($courseModelInput);
+        $registrationTables = $this->resolveModelTables($registrationModelInput);
+
+        if (empty($userTables) && empty($courseTables) && empty($registrationTables)) {
             $this->warn('No valid models/tables resolved. Only generating moodle_department_level_mappings migration.');
         }
 
-        $migrationContent = $this->buildMigrationStub($userTables, $courseTables);
+        $migrationContent = $this->buildMigrationStub($userTables, $courseTables, $registrationTables);
         $fileName         = date('Y_m_d_His') . '_add_moodle_bridge_columns_and_mappings.php';
         $migrationPath    = database_path('migrations/' . $fileName);
 
@@ -42,6 +47,10 @@ class MoodleInstallCommand extends Command
         File::put($migrationPath, $migrationContent);
 
         $this->info("Generated migration: database/migrations/{$fileName}");
+
+        if (!empty($registrationModelInput)) {
+            $this->attachSyncTraitToModel($registrationModelInput);
+        }
 
         if ($this->option('migrate') || $this->confirm('Run php artisan migrate now?', true)) {
             $this->call('migrate');
@@ -86,11 +95,13 @@ class MoodleInstallCommand extends Command
      *
      * @param  array<int, string>  $userTables
      * @param  array<int, string>  $courseTables
+     * @param  array<int, string>  $registrationTables
      */
-    public function buildMigrationStub(array $userTables, array $courseTables): string
+    public function buildMigrationStub(array $userTables, array $courseTables, array $registrationTables = []): string
     {
-        $userTablesExport   = var_export(array_values($userTables), true);
-        $courseTablesExport = var_export(array_values($courseTables), true);
+        $userTablesExport         = var_export(array_values($userTables), true);
+        $courseTablesExport       = var_export(array_values($courseTables), true);
+        $registrationTablesExport = var_export(array_values($registrationTables), true);
 
         return <<<PHP
 <?php
@@ -104,6 +115,8 @@ return new class extends Migration
     protected array \$userTables = {$userTablesExport};
 
     protected array \$courseTables = {$courseTablesExport};
+
+    protected array \$registrationTables = {$registrationTablesExport};
 
     public function up(): void
     {
@@ -149,6 +162,18 @@ return new class extends Migration
                 }
             });
         }
+
+        foreach (\$this->registrationTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                if (!Schema::hasColumn(\$tableName, 'moodle_enrolled_at')) {
+                    \$table->timestamp('moodle_enrolled_at')->nullable();
+                }
+            });
+        }
     }
 
     public function down(): void
@@ -178,8 +203,45 @@ return new class extends Migration
                 }
             });
         }
+
+        foreach (\$this->registrationTables as \$tableName) {
+            if (!Schema::hasTable(\$tableName)) {
+                continue;
+            }
+
+            Schema::table(\$tableName, function (Blueprint \$table) use (\$tableName) {
+                if (Schema::hasColumn(\$tableName, 'moodle_enrolled_at')) {
+                    \$table->dropColumn('moodle_enrolled_at');
+                }
+            });
+        }
     }
 };
 PHP;
+    }
+
+    /**
+     * Attach SyncsMoodleEnrollment trait to the registration model file if found.
+     */
+    protected function attachSyncTraitToModel(string $modelInput): void
+    {
+        $modelName = class_basename(trim($modelInput));
+        $modelPath = app_path("Models/{$modelName}.php");
+
+        if (!File::exists($modelPath)) {
+            return;
+        }
+
+        $content = File::get($modelPath);
+        if (str_contains($content, 'SyncsMoodleEnrollment')) {
+            return;
+        }
+
+        $traitImport = "use KoderiaCreativeLab\\MoodleBridge\\Traits\\SyncsMoodleEnrollment;";
+        $content = preg_replace('/(namespace\s+[^;]+;)/', "$1\n\n{$traitImport}", $content, 1);
+        $content = preg_replace('/(class\s+' . preg_quote($modelName, '/') . '[^{]*\{\s*)/', "$1\n    use SyncsMoodleEnrollment;\n", $content, 1);
+
+        File::put($modelPath, $content);
+        $this->info("Attached SyncsMoodleEnrollment trait to app/Models/{$modelName}.php");
     }
 }

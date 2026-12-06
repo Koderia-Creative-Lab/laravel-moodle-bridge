@@ -66,17 +66,20 @@ class MoodleServiceTest extends TestCase
     {
         $command = new MoodleInstallCommand();
 
-        $userTables   = $command->resolveModelTables('Student, Staff');
-        $courseTables = $command->resolveModelTables('CoursePerProgrammePerAcademicSession');
+        $userTables         = $command->resolveModelTables('Student, Staff');
+        $courseTables       = $command->resolveModelTables('CoursePerProgrammePerAcademicSession');
+        $registrationTables = $command->resolveModelTables('CourseRegistration');
 
         $this->assertSame(['students', 'staff'], $userTables);
         $this->assertSame(['course_per_programme_per_academic_sessions'], $courseTables);
+        $this->assertSame(['course_registrations'], $registrationTables);
 
-        $migration = $command->buildMigrationStub($userTables, $courseTables);
+        $migration = $command->buildMigrationStub($userTables, $courseTables, $registrationTables);
         $this->assertStringContainsString('moodle_department_level_mappings', $migration);
         $this->assertStringContainsString('moodle_user_id', $migration);
         $this->assertStringContainsString('moodle_user_key', $migration);
         $this->assertStringContainsString('moodle_key_expires_at', $migration);
         $this->assertStringContainsString('moodle_course_id', $migration);
+        $this->assertStringContainsString('moodle_enrolled_at', $migration);
     }
 }
