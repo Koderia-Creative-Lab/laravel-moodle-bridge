@@ -1,0 +1,65 @@
+# Laravel Moodle Bridge
+
+A Laravel package for integrating Moodle LMS (REST API, Cohort sync, Course tree provisioning, User management, Grades, and `auth_userkey` SSO), including an interactive SSH setup command that configures Moodle automatically.
+
+## Installation
+
+```bash
+composer require koderia-creative-lab/laravel-moodle-bridge
+```
+
+Publish config and migration:
+
+```bash
+php artisan vendor:publish --tag=moodle-config
+php artisan vendor:publish --tag=moodle-migrations
+php artisan migrate
+```
+
+## Automated Moodle Server Setup (via SSH)
+
+Run the setup command and enter your Moodle SSH credentials and Moodle webroot path:
+
+```bash
+php artisan moodle:setup
+```
+
+The command connects over SSH (`phpseclib`), enables Web Services & the REST protocol, creates the External Service, registers all required `wsfunction`s, generates an API token, configures `auth_userkey` SSO (if installed), updates `.env` (`LMS_URL`, `LMS_TOKEN`), and verifies the connection.
+
+You can test the connection anytime with:
+
+```bash
+php artisan moodle:test
+```
+
+## Usage
+
+```php
+use KoderiaCreativeLab\MoodleBridge\Facades\Moodle;
+
+// Provision user (returns existing Moodle user ID if already present)
+$moodleUserId = Moodle::createUser([
+    'username'  => 'tau_std_001',
+    'password'  => 'Secret123!',
+    'firstname' => 'Ada',
+    'lastname'  => 'Okafor',
+    'email'     => 'ada@tau.edu.ng',
+]);
+
+// Create or fetch cohort and assign student
+$moodleCohortId = Moodle::getOrCreateCohort('Cohort 1', 'COHORT-1');
+Moodle::assignStudentToCohort($moodleUserId, $moodleCohortId);
+
+// Provision category tree + course (supports Session or Cohort)
+$moodleCourseId = Moodle::provisionCourseTree($programme, $levelId, '200 Level', '2025/2026', $course, 1, $bridgeId, $cohort);
+
+// Enroll / Unenroll / Fetch Grades / SSO
+Moodle::enrollUser($moodleUserId, $moodleCourseId, 5);
+Moodle::unenrollUser($moodleUserId, $moodleCourseId);
+$grades = Moodle::getCourseGrades($moodleCourseId, $moodleUserId);
+$ssoUrl = Moodle::generateMoodleSsoUrl($student);
+```
+
+## License
+
+MIT

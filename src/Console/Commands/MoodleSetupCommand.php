@@ -1,0 +1,287 @@
+<?php
+
+namespace KoderiaCreativeLab\MoodleBridge\Console\Commands;
+
+use Illuminate\Console\Command;
+use KoderiaCreativeLab\MoodleBridge\Services\MoodleService;
+use phpseclib3\Crypt\PublicKeyLoader;
+use phpseclib3\Net\SSH2;
+
+class MoodleSetupCommand extends Command
+{
+    protected $signature = 'moodle:setup
+                            {--host= : Moodle server SSH host}
+                            {--port=22 : Moodle server SSH port}
+                            {--user=root : SSH username}
+                            {--key= : Path to SSH private key}
+                            {--moodle-path= : Absolute path to Moodle webroot on the server}
+                            {--php-bin=php : PHP CLI binary on the Moodle server}
+                            {--web-user= : Optional OS user to run PHP CLI as (e.g. www-data)}
+                            {--service-user=admin : Moodle username to authorize and issue the REST token for}';
+
+    protected $description = 'Connect to Moodle server via SSH, configure Web Services, REST protocol, External Service, wsfunctions, token, and auth_userkey SSO.';
+
+    public function handle(): int
+    {
+        $host        = $this->option('host') ?: $this->ask('Moodle SSH Host (IP or domain)');
+        $port        = (int) ($this->option('port') ?: $this->ask('SSH Port', '22'));
+        $sshUser     = $this->option('user') ?: $this->ask('SSH Username', 'root');
+        $keyPath     = $this->option('key');
+        $moodlePath  = rtrim((string) ($this->option('moodle-path') ?: $this->ask('Moodle Webroot Path on Server', '/var/www/html/moodle')), '/');
+        $phpBin      = $this->option('php-bin') ?: 'php';
+        $webUser     = $this->option('web-user') ?: $this->ask('Run Moodle CLI as OS user (leave blank for current SSH user)', '');
+        $serviceUser = $this->option('service-user') ?: $this->ask('Moodle username for Web Service token', 'admin');
+
+        $ssh = new SSH2($host, $port);
+
+        if ($keyPath) {
+            if (!file_exists($keyPath)) {
+                $this->error("SSH key not found at: {$keyPath}");
+                return self::FAILURE;
+            }
+            $passphrase = $this->secret('SSH Key Passphrase (leave blank if none)');
+            $key = PublicKeyLoader::load(file_get_contents($keyPath), $passphrase ?: false);
+            $loggedIn = $ssh->login($sshUser, $key);
+        } else {
+            $authType = $this->choice('SSH Authentication Method', ['password', 'key'], 'password');
+            if ($authType === 'key') {
+                $resolvedKeyPath = $this->ask('Path to SSH private key', ($_SERVER['HOME'] ?? '~') . '/.ssh/id_rsa');
+                if (!file_exists($resolvedKeyPath)) {
+                    $this->error("SSH key not found at: {$resolvedKeyPath}");
+                    return self::FAILURE;
+                }
+                $passphrase = $this->secret('SSH Key Passphrase (leave blank if none)');
+                $key = PublicKeyLoader::load(file_get_contents($resolvedKeyPath), $passphrase ?: false);
+                $loggedIn = $ssh->login($sshUser, $key);
+            } else {
+                $password = $this->secret('SSH Password');
+                $loggedIn = $ssh->login($sshUser, $password);
+            }
+        }
+
+        if (!$loggedIn) {
+            $this->error('SSH authentication failed.');
+            return self::FAILURE;
+        }
+
+        $this->info("Connected to {$sshUser}@{$host}:{$port}. Provisioning Moodle...");
+
+        $serviceName = (string) config('moodle.service_name', 'Laravel Portal Bridge');
+        $functions   = (array) config('moodle.ws_functions', []);
+        $script      = $this->buildProvisionScript($moodlePath, $serviceName, $serviceUser, $functions);
+
+        $remoteFile = '/tmp/laravel_moodle_setup_' . bin2hex(random_bytes(6)) . '.php';
+        $encoded    = base64_encode($script);
+
+        try {
+            $ssh->exec("echo " . escapeshellarg($encoded) . " | base64 -d > " . escapeshellarg($remoteFile));
+
+            $cmd = escapeshellcmd($phpBin) . ' ' . escapeshellarg($remoteFile);
+            if (!empty($webUser)) {
+                $cmd = 'sudo -u ' . escapeshellarg($webUser) . ' ' . $cmd;
+            }
+
+            $output = trim((string) $ssh->exec($cmd));
+            $exit   = $ssh->getExitStatus();
+        } finally {
+            $ssh->exec('rm -f ' . escapeshellarg($remoteFile));
+        }
+
+        $result = json_decode($output, true);
+
+        if ($exit !== 0 || !is_array($result) || empty($result['ok'])) {
+            $this->error('Moodle provisioning failed.');
+            $this->line($output);
+            return self::FAILURE;
+        }
+
+        $this->info('Moodle configured successfully!');
+        $this->table(
+            ['Setting', 'Value'],
+            [
+                ['Site Name', $result['site_name'] ?? 'N/A'],
+                ['Moodle URL (LMS_URL)', $result['wwwroot'] ?? 'N/A'],
+                ['Web Service Token (LMS_TOKEN)', $result['token'] ?? 'N/A'],
+                ['External Service ID', $result['service_id'] ?? 'N/A'],
+                ['Functions Registered', $result['functions_count'] ?? 0],
+                ['auth_userkey SSO Installed', !empty($result['userkey_installed']) ? 'Yes (configured)' : 'No (install auth_userkey plugin)'],
+            ]
+        );
+
+        if ($this->confirm('Update your local .env with LMS_URL and LMS_TOKEN?', true)) {
+            $this->writeEnvValues([
+                'LMS_URL'   => $result['wwwroot'],
+                'LMS_TOKEN' => $result['token'],
+            ]);
+            $this->info('Updated .env with LMS_URL and LMS_TOKEN.');
+        }
+
+        $this->info('Verifying live REST connection...');
+        $moodle = new MoodleService($result['wwwroot'], $result['token']);
+        $siteInfo = $moodle->getSiteInfo();
+
+        if ($siteInfo && !empty($siteInfo['sitename'])) {
+            $this->info("Connection verified! Connected to: {$siteInfo['sitename']}");
+            return self::SUCCESS;
+        }
+
+        $this->warn('Moodle CLI succeeded, but live HTTP check could not reach ' . ($result['wwwroot'] ?? 'Moodle'));
+        return self::SUCCESS;
+    }
+
+    /**
+     * Build the self-contained Moodle CLI PHP script executed on the Moodle server.
+     */
+    public function buildProvisionScript(string $moodlePath, string $serviceName, string $serviceUser, array $functions): string
+    {
+        $moodlePathExport  = var_export($moodlePath, true);
+        $serviceNameExport = var_export($serviceName, true);
+        $serviceUserExport = var_export($serviceUser, true);
+        $functionsExport   = var_export(array_values($functions), true);
+
+        return <<<PHP
+<?php
+define('CLI_SCRIPT', true);
+\$moodleRoot = {$moodlePathExport};
+if (!file_exists(\$moodleRoot . '/config.php')) {
+    echo json_encode(['ok' => false, 'error' => 'config.php not found at ' . \$moodleRoot]);
+    exit(1);
+}
+require(\$moodleRoot . '/config.php');
+require_once(\$CFG->libdir . '/clilib.php');
+
+global \$DB, \$CFG;
+
+set_config('enablewebservices', 1);
+
+\$protocols = array_filter(array_map('trim', explode(',', (string) (\$CFG->webserviceprotocols ?? ''))));
+if (!in_array('rest', \$protocols, true)) {
+    \$protocols[] = 'rest';
+}
+set_config('webserviceprotocols', implode(',', \$protocols));
+
+\$serviceName = {$serviceNameExport};
+\$shortname   = preg_replace('/[^a-z0-9_]/', '_', strtolower(\$serviceName));
+\$service     = \$DB->get_record('external_services', ['shortname' => \$shortname]);
+
+if (!\$service) {
+    \$service = (object) [
+        'name'               => \$serviceName,
+        'shortname'          => \$shortname,
+        'enabled'            => 1,
+        'requiredcapability' => '',
+        'restrictedusers'    => 1,
+        'downloadfiles'      => 1,
+        'uploadfiles'        => 1,
+        'timecreated'        => time(),
+        'timemodified'       => time(),
+    ];
+    \$service->id = \$DB->insert_record('external_services', \$service);
+} else {
+    \$service->enabled      = 1;
+    \$service->timemodified = time();
+    \$DB->update_record('external_services', \$service);
+}
+
+\$functions = {$functionsExport};
+\$added = 0;
+foreach (\$functions as \$fn) {
+    if (!\$DB->record_exists('external_services_functions', ['externalserviceid' => \$service->id, 'functionname' => \$fn])) {
+        \$DB->insert_record('external_services_functions', (object) [
+            'externalserviceid' => \$service->id,
+            'functionname'      => \$fn,
+        ]);
+        \$added++;
+    }
+}
+
+\$user = \$DB->get_record('user', ['username' => {$serviceUserExport}, 'deleted' => 0]);
+if (!\$user) {
+    echo json_encode(['ok' => false, 'error' => 'Moodle user not found: ' . {$serviceUserExport}]);
+    exit(1);
+}
+
+if (!\$DB->record_exists('external_services_users', ['externalserviceid' => \$service->id, 'userid' => \$user->id])) {
+    \$DB->insert_record('external_services_users', (object) [
+        'externalserviceid' => \$service->id,
+        'userid'            => \$user->id,
+        'iprestriction'     => '',
+        'validuntil'        => 0,
+        'timecreated'       => time(),
+    ]);
+}
+
+\$tokenRecord = \$DB->get_record('external_tokens', [
+    'externalserviceid' => \$service->id,
+    'userid'            => \$user->id,
+    'tokentype'         => 0,
+]);
+
+if (!\$tokenRecord) {
+    \$tokenValue = md5(uniqid(rand(), true)) . md5(uniqid(rand(), true));
+    \$tokenValue = substr(\$tokenValue, 0, 32);
+    \$DB->insert_record('external_tokens', (object) [
+        'token'             => \$tokenValue,
+        'privatetoken'      => null,
+        'tokentype'         => 0,
+        'userid'            => \$user->id,
+        'externalserviceid' => \$service->id,
+        'sid'               => null,
+        'contextid'         => 1,
+        'creatorid'         => \$user->id,
+        'iprestriction'     => '',
+        'validuntil'        => 0,
+        'timecreated'       => time(),
+        'lastaccess'        => 0,
+    ]);
+} else {
+    \$tokenValue = \$tokenRecord->token;
+}
+
+\$userkeyInstalled = is_dir(\$moodleRoot . '/auth/userkey');
+if (\$userkeyInstalled) {
+    \$auths = array_filter(array_map('trim', explode(',', (string) (\$CFG->auth ?? 'manual'))));
+    if (!in_array('userkey', \$auths, true)) {
+        \$auths[] = 'userkey';
+        set_config('auth', implode(',', \$auths));
+    }
+    set_config('mappingfield', 'username', 'auth_userkey');
+    set_config('iprestriction', 0, 'auth_userkey');
+    set_config('keylifetime', 60, 'auth_userkey');
+}
+
+\$site = \$DB->get_record('course', ['id' => 1]);
+
+echo json_encode([
+    'ok'                => true,
+    'site_name'         => \$site ? \$site->fullname : 'Moodle',
+    'wwwroot'           => \$CFG->wwwroot,
+    'service_id'        => (int) \$service->id,
+    'token'             => \$tokenValue,
+    'functions_count'   => count(\$functions),
+    'functions_added'   => \$added,
+    'userkey_installed' => \$userkeyInstalled,
+]);
+PHP;
+    }
+
+    protected function writeEnvValues(array $values): void
+    {
+        $envPath = base_path('.env');
+        if (!file_exists($envPath)) {
+            return;
+        }
+
+        $content = file_get_contents($envPath);
+        foreach ($values as $key => $value) {
+            $line = "{$key}='{$value}'";
+            if (preg_match("/^{$key}=.*/m", $content)) {
+                $content = preg_replace("/^{$key}=.*/m", $line, $content);
+            } else {
+                $content .= PHP_EOL . $line;
+            }
+        }
+
+        file_put_contents($envPath, $content);
+    }
+}

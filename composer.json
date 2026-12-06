@@ -1,0 +1,53 @@
+{
+    "name": "koderia-creative-lab/laravel-moodle-bridge",
+    "description": "Laravel Moodle REST API bridge with cohort sync, SSO, course tree provisioning, and automated SSH Moodle server setup.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": [
+        "laravel",
+        "moodle",
+        "lms",
+        "sso",
+        "cohort",
+        "ssh"
+    ],
+    "authors": [
+        {
+            "name": "Koderia Creative Lab"
+        }
+    ],
+    "require": {
+        "php": "^8.0",
+        "illuminate/console": "^8.0|^9.0|^10.0|^11.0|^12.0",
+        "illuminate/database": "^8.0|^9.0|^10.0|^11.0|^12.0",
+        "illuminate/http": "^8.0|^9.0|^10.0|^11.0|^12.0",
+        "illuminate/support": "^8.0|^9.0|^10.0|^11.0|^12.0",
+        "phpseclib/phpseclib": "^3.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^6.0|^7.0|^8.0|^9.0",
+        "phpunit/phpunit": "^9.5|^10.0|^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "KoderiaCreativeLab\\MoodleBridge\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "KoderiaCreativeLab\\MoodleBridge\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "KoderiaCreativeLab\\MoodleBridge\\MoodleBridgeServiceProvider"
+            ],
+            "aliases": {
+                "Moodle": "KoderiaCreativeLab\\MoodleBridge\\Facades\\Moodle"
+            }
+        }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
