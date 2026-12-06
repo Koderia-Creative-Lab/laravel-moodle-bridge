@@ -11,13 +11,13 @@ class MoodleSetupCommand extends Command
 {
     protected $signature = 'moodle:setup
                             {--host= : Moodle server SSH host}
-                            {--port=22 : Moodle server SSH port}
-                            {--user=root : SSH username}
+                            {--port= : Moodle server SSH port}
+                            {--user= : SSH username}
                             {--key= : Path to SSH private key}
                             {--moodle-path= : Absolute path to Moodle webroot on the server}
                             {--php-bin=php : PHP CLI binary on the Moodle server}
                             {--web-user= : Optional OS user to run PHP CLI as (e.g. www-data)}
-                            {--service-user=admin : Moodle username to authorize and issue the REST token for}';
+                            {--service-user= : Moodle username to authorize and issue the REST token for}';
 
     protected $description = 'Connect to Moodle server via SSH, configure Web Services, REST protocol, External Service, wsfunctions, token, and auth_userkey SSO.';
 
@@ -27,14 +27,14 @@ class MoodleSetupCommand extends Command
             $this->call('moodle:install');
         }
 
-        $host        = $this->option('host') ?: $this->ask('Moodle SSH Host (IP or domain)');
+        $host        = trim((string) ($this->option('host') ?: $this->ask('Moodle SSH Host (IP or domain)')));
         $port        = (int) ($this->option('port') ?: $this->ask('SSH Port', '22'));
-        $sshUser     = $this->option('user') ?: $this->ask('SSH Username', 'root');
+        $sshUser     = trim((string) ($this->option('user') ?: $this->ask('SSH Username', 'root')));
         $keyPath     = $this->option('key');
-        $moodlePath  = rtrim((string) ($this->option('moodle-path') ?: $this->ask('Moodle Webroot Path on Server', '/var/www/html/moodle')), '/');
+        $moodlePath  = rtrim(trim((string) ($this->option('moodle-path') ?: $this->ask('Moodle Webroot Path on Server', '/var/www/html/moodle'))), '/');
         $phpBin      = $this->option('php-bin') ?: 'php';
-        $webUser     = $this->option('web-user') ?: $this->ask('Run Moodle CLI as OS user (leave blank for current SSH user)', '');
-        $serviceUser = $this->option('service-user') ?: $this->ask('Moodle username for Web Service token', 'admin');
+        $webUser     = $this->option('web-user') !== null ? $this->option('web-user') : (string) $this->ask('Run Moodle CLI as OS user (leave blank for current SSH user)', '');
+        $serviceUser = trim((string) ($this->option('service-user') ?: $this->ask('Moodle username for Web Service token', 'admin')));
 
         $ssh = new SSH2($host, $port);
 
@@ -64,7 +64,7 @@ class MoodleSetupCommand extends Command
         }
 
         if (!$loggedIn) {
-            $this->error('SSH authentication failed.');
+            $this->error("SSH authentication failed for {$sshUser}@{$host}:{$port}. " . ($ssh->getLastError() ?: ''));
             return self::FAILURE;
         }
 
