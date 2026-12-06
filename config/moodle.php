@@ -5,10 +5,27 @@ return [
     'token' => env('LMS_TOKEN', env('MOODLE_TOKEN', '')),
     'timeout' => (int) env('MOODLE_TIMEOUT', 30),
     'verify_ssl' => (bool) env('MOODLE_VERIFY_SSL', false),
+    'sso_driver' => env('MOODLE_SSO_DRIVER', 'oauth2'),
     'sso_path' => env('MOODLE_SSO_PATH', '/auth/userkey/login.php'),
     'service_name' => env('MOODLE_SERVICE_NAME', 'Laravel Portal Bridge'),
     'default_role_id' => (int) env('MOODLE_DEFAULT_ROLE_ID', 5),
     'auto_sync_enrollment' => (bool) env('MOODLE_AUTO_SYNC_ENROLLMENT', true),
+
+    /*
+    |--------------------------------------------------------------------------
+    | OAuth 2 Identity Provider Settings (for Moodle built-in auth_oauth2)
+    |--------------------------------------------------------------------------
+    */
+    'oauth' => [
+        'route_prefix' => env('MOODLE_OAUTH_PREFIX', 'oauth/moodle'),
+        'guards' => ['student', 'staff', 'web'],
+        'issuer_id' => env('MOODLE_OAUTH_ISSUER_ID', ''),
+        'issuer_name' => env('MOODLE_OAUTH_ISSUER_NAME', 'Portal SSO'),
+        'client_id' => env('MOODLE_OAUTH_CLIENT_ID', ''),
+        'client_secret' => env('MOODLE_OAUTH_CLIENT_SECRET', ''),
+        'code_ttl' => (int) env('MOODLE_OAUTH_CODE_TTL', 120),
+        'token_ttl' => (int) env('MOODLE_OAUTH_TOKEN_TTL', 300),
+    ],
 
     /*
     |--------------------------------------------------------------------------

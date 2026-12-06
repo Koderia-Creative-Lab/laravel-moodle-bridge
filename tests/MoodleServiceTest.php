@@ -2,6 +2,7 @@
 
 namespace KoderiaCreativeLab\MoodleBridge\Tests;
 
+use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Support\Facades\Http;
 use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleInstallCommand;
 use KoderiaCreativeLab\MoodleBridge\Console\Commands\MoodleSetupCommand;
@@ -18,6 +19,7 @@ class MoodleServiceTest extends TestCase
 
     protected function getEnvironmentSetUp($app): void
     {
+        $app['config']->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         $app['config']->set('moodle.url', 'https://lms.example.com');
         $app['config']->set('moodle.token', 'test-token');
     }
@@ -81,5 +83,57 @@ class MoodleServiceTest extends TestCase
         $this->assertStringContainsString('moodle_key_expires_at', $migration);
         $this->assertStringContainsString('moodle_course_id', $migration);
         $this->assertStringContainsString('moodle_enrolled_at', $migration);
+    }
+
+    public function test_oauth2_sso_flow_and_url_generation(): void
+    {
+        config()->set('moodle.sso_driver', 'oauth2');
+        config()->set('moodle.oauth.issuer_id', '3');
+        config()->set('moodle.oauth.client_id', 'client-123');
+        config()->set('moodle.oauth.client_secret', 'secret-456');
+
+        $user = new class extends Authenticatable {
+            public int $id = 10;
+            public int $moodle_user_id = 55;
+            public string $matric_number = 'TAU/CDEL/26/001';
+            public string $email = 'ada@tau.edu.ng';
+            public string $firstname = 'Ada';
+            public string $lastname = 'Okafor';
+            public function getKey() { return $this->id; }
+        };
+
+        $service = $this->app->make(MoodleService::class);
+        $ssoUrl  = $service->generateMoodleSsoUrl($user);
+        $this->assertStringContainsString('/auth/oauth2/login.php?id=3', $ssoUrl);
+
+        $authResponse = $this->actingAs($user)->get('/oauth/moodle/authorize?' . http_build_query([
+            'client_id'    => 'client-123',
+            'redirect_uri' => 'https://lms.example.com/admin/oauth2callback.php',
+            'state'        => 'xyz',
+        ]));
+        $authResponse->assertRedirect();
+        parse_str((string) parse_url($authResponse->headers->get('Location'), PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code']);
+        $this->assertSame('xyz', $query['state']);
+
+        $tokenResponse = $this->post('/oauth/moodle/token', [
+            'client_id'     => 'client-123',
+            'client_secret' => 'secret-456',
+            'code'          => $query['code'],
+        ]);
+        $tokenResponse->assertOk()->assertJsonStructure(['access_token', 'token_type', 'expires_in']);
+        $accessToken = $tokenResponse->json('access_token');
+
+        $userInfoResponse = $this->withHeaders([
+            'Authorization' => "Bearer {$accessToken}",
+        ])->get('/oauth/moodle/userinfo');
+
+        $userInfoResponse->assertOk()->assertJson([
+            'sub'       => '55',
+            'username'  => 'TAU/CDEL/26/001',
+            'email'     => 'ada@tau.edu.ng',
+            'firstname' => 'Ada',
+            'lastname'  => 'Okafor',
+        ]);
     }
 }

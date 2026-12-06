@@ -68,6 +68,27 @@ class CourseRegistration extends Model
 }
 ```
 
+### OAuth 2 SSO (Recommended — Built into Moodle Core)
+
+The package includes a built-in OAuth 2 Identity Provider so students and staff can sign in to Moodle seamlessly without installing any third-party Moodle plugins (`auth_oauth2` is built into Moodle):
+
+1. **Automated Setup**: Run `php artisan moodle:setup`. It enables `oauth2` on Moodle, creates the OAuth 2 Issuer, registers the endpoints (`authorize`, `token`, `userinfo`) and field mappings, and writes these `.env` keys for you:
+   ```env
+   MOODLE_SSO_DRIVER=oauth2
+   MOODLE_OAUTH_ISSUER_ID=1
+   MOODLE_OAUTH_CLIENT_ID=...
+   MOODLE_OAUTH_CLIENT_SECRET=...
+   ```
+2. **Exposed Laravel Endpoints** (auto-registered by `MoodleBridgeServiceProvider`):
+   * `GET /oauth/moodle/authorize`
+   * `POST /oauth/moodle/token`
+   * `GET /oauth/moodle/userinfo`
+3. **Redirecting Users to Moodle**:
+   ```php
+   return redirect()->away(Moodle::generateMoodleSsoUrl($user));
+   ```
+   When `MOODLE_SSO_DRIVER=oauth2` and `MOODLE_OAUTH_ISSUER_ID` is set, this redirects to `<LMS_URL>/auth/oauth2/login.php?id=<issuer_id>`. To use the legacy `auth_userkey` plugin instead, set `MOODLE_SSO_DRIVER=userkey`.
+
 ## License
 
 MIT

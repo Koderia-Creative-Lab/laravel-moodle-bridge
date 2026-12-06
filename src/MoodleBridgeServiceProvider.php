@@ -23,6 +23,8 @@ class MoodleBridgeServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->loadRoutesFrom(__DIR__ . '/../routes/moodle.php');
+
         if ($this->app->runningInConsole()) {
             $this->publishes([
                 __DIR__ . '/../config/moodle.php' => config_path('moodle.php'),

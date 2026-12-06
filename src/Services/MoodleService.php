@@ -331,6 +331,15 @@ class MoodleService
 
     public function generateMoodleSsoUrl($user): string
     {
+        $driver   = (string) config('moodle.sso_driver', 'oauth2');
+        $issuerId = (string) config('moodle.oauth.issuer_id', '');
+
+        if ($driver === 'oauth2' && $issuerId !== '') {
+            return $this->rootUrl
+                . '/auth/oauth2/login.php?id=' . urlencode($issuerId)
+                . '&wantsurl=' . urlencode($this->rootUrl);
+        }
+
         $key = Str::random(60);
 
         $user->update([

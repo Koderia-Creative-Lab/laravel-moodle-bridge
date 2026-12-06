@@ -70,9 +70,21 @@ class MoodleSetupCommand extends Command
 
         $this->info("Connected to {$sshUser}@{$host}:{$port}. Provisioning Moodle...");
 
-        $serviceName = (string) config('moodle.service_name', 'Laravel Portal Bridge');
-        $functions   = (array) config('moodle.ws_functions', []);
-        $script      = $this->buildProvisionScript($moodlePath, $serviceName, $serviceUser, $functions);
+        $serviceName  = (string) config('moodle.service_name', 'Laravel Portal Bridge');
+        $functions    = (array) config('moodle.ws_functions', []);
+        $appUrl       = rtrim((string) $this->ask('Public Laravel APP_URL for OAuth 2 SSO callbacks', (string) config('app.url', 'http://localhost:8000')), '/');
+        $oauthPrefix  = trim((string) config('moodle.oauth.route_prefix', 'oauth/moodle'), '/');
+        $issuerName   = (string) config('moodle.oauth.issuer_name', 'Portal SSO');
+        $clientId     = (string) (config('moodle.oauth.client_id') ?: bin2hex(random_bytes(16)));
+        $clientSecret = (string) (config('moodle.oauth.client_secret') ?: bin2hex(random_bytes(32)));
+
+        $script = $this->buildProvisionScript($moodlePath, $serviceName, $serviceUser, $functions, [
+            'app_url'       => $appUrl,
+            'oauth_prefix'  => $oauthPrefix,
+            'issuer_name'   => $issuerName,
+            'client_id'     => $clientId,
+            'client_secret' => $clientSecret,
+        ]);
 
         $remoteFile = '/tmp/laravel_moodle_setup_' . bin2hex(random_bytes(6)) . '.php';
         $encoded    = base64_encode($script);
@@ -108,16 +120,24 @@ class MoodleSetupCommand extends Command
                 ['Web Service Token (LMS_TOKEN)', $result['token'] ?? 'N/A'],
                 ['External Service ID', $result['service_id'] ?? 'N/A'],
                 ['Functions Registered', $result['functions_count'] ?? 0],
-                ['auth_userkey SSO Installed', !empty($result['userkey_installed']) ? 'Yes (configured)' : 'No (install auth_userkey plugin)'],
+                ['OAuth 2 Issuer ID (MOODLE_OAUTH_ISSUER_ID)', $result['oauth_issuer_id'] ?? 'N/A'],
+                ['auth_userkey SSO Installed', !empty($result['userkey_installed']) ? 'Yes (configured)' : 'No (using OAuth 2)'],
             ]
         );
 
-        if ($this->confirm('Update your local .env with LMS_URL and LMS_TOKEN?', true)) {
-            $this->writeEnvValues([
+        if ($this->confirm('Update your local .env with Moodle REST & OAuth 2 SSO settings?', true)) {
+            $envUpdates = [
                 'LMS_URL'   => $result['wwwroot'],
                 'LMS_TOKEN' => $result['token'],
-            ]);
-            $this->info('Updated .env with LMS_URL and LMS_TOKEN.');
+            ];
+            if (!empty($result['oauth_issuer_id'])) {
+                $envUpdates['MOODLE_SSO_DRIVER']         = 'oauth2';
+                $envUpdates['MOODLE_OAUTH_ISSUER_ID']    = (string) $result['oauth_issuer_id'];
+                $envUpdates['MOODLE_OAUTH_CLIENT_ID']    = $clientId;
+                $envUpdates['MOODLE_OAUTH_CLIENT_SECRET'] = $clientSecret;
+            }
+            $this->writeEnvValues($envUpdates);
+            $this->info('Updated .env with LMS_URL, LMS_TOKEN, and OAuth 2 SSO credentials.');
         }
 
         $this->info('Verifying live REST connection...');
@@ -136,12 +156,22 @@ class MoodleSetupCommand extends Command
     /**
      * Build the self-contained Moodle CLI PHP script executed on the Moodle server.
      */
-    public function buildProvisionScript(string $moodlePath, string $serviceName, string $serviceUser, array $functions): string
-    {
+    public function buildProvisionScript(
+        string $moodlePath,
+        string $serviceName,
+        string $serviceUser,
+        array $functions,
+        array $oauth = []
+    ): string {
         $moodlePathExport  = var_export($moodlePath, true);
         $serviceNameExport = var_export($serviceName, true);
         $serviceUserExport = var_export($serviceUser, true);
         $functionsExport   = var_export(array_values($functions), true);
+        $appUrlExport      = var_export((string) ($oauth['app_url'] ?? 'http://localhost:8000'), true);
+        $oauthPrefixExport = var_export((string) ($oauth['oauth_prefix'] ?? 'oauth/moodle'), true);
+        $issuerNameExport  = var_export((string) ($oauth['issuer_name'] ?? 'Portal SSO'), true);
+        $clientIdExport    = var_export((string) ($oauth['client_id'] ?? ''), true);
+        $clientSecretExport = var_export((string) ($oauth['client_secret'] ?? ''), true);
 
         return <<<PHP
 <?php
@@ -254,6 +284,96 @@ if (\$userkeyInstalled) {
     set_config('keylifetime', 60, 'auth_userkey');
 }
 
+// Configure built-in Moodle OAuth 2 (auth_oauth2)
+\$oauthIssuerId = null;
+\$clientId      = {$clientIdExport};
+\$clientSecret  = {$clientSecretExport};
+if (\$clientId !== '' && \$clientSecret !== '') {
+    \$auths = array_filter(array_map('trim', explode(',', (string) (\$CFG->auth ?? 'manual'))));
+    if (!in_array('oauth2', \$auths, true)) {
+        \$auths[] = 'oauth2';
+        set_config('auth', implode(',', \$auths));
+    }
+
+    \$issuerName = {$issuerNameExport};
+    \$issuer     = \$DB->get_record('oauth2_issuer', ['name' => \$issuerName]);
+    if (!\$issuer) {
+        \$issuer = (object) [
+            'timecreated'         => time(),
+            'timemodified'        => time(),
+            'usermodified'        => \$user->id,
+            'name'                => \$issuerName,
+            'image'               => '',
+            'baseurl'             => {$appUrlExport},
+            'clientid'            => \$clientId,
+            'clientsecret'        => \$clientSecret,
+            'loginscopes'         => 'openid profile email',
+            'loginscopesoffline'  => 'openid profile email',
+            'loginparams'         => '',
+            'loginparamsoffline'  => '',
+            'alloweddomains'      => '',
+            'sortorder'           => 0,
+            'enabled'             => 1,
+            'showonloginpage'     => 1,
+            'basicauth'           => 0,
+            'requireconfirmation' => 0,
+            'servicetype'         => 'custom',
+        ];
+        \$issuer->id = \$DB->insert_record('oauth2_issuer', \$issuer);
+    } else {
+        \$issuer->baseurl      = {$appUrlExport};
+        \$issuer->clientid     = \$clientId;
+        \$issuer->clientsecret = \$clientSecret;
+        \$issuer->enabled      = 1;
+        \$issuer->timemodified = time();
+        \$DB->update_record('oauth2_issuer', \$issuer);
+    }
+    \$oauthIssuerId = (int) \$issuer->id;
+
+    \$base = rtrim({$appUrlExport}, '/') . '/' . trim({$oauthPrefixExport}, '/');
+    \$endpoints = [
+        'authorization_endpoint' => \$base . '/authorize',
+        'token_endpoint'         => \$base . '/token',
+        'userinfo_endpoint'      => \$base . '/userinfo',
+    ];
+    foreach (\$endpoints as \$epName => \$epUrl) {
+        \$ep = \$DB->get_record('oauth2_endpoint', ['issuerid' => \$oauthIssuerId, 'name' => \$epName]);
+        if (!\$ep) {
+            \$DB->insert_record('oauth2_endpoint', (object) [
+                'timecreated'  => time(),
+                'timemodified' => time(),
+                'usermodified' => \$user->id,
+                'name'         => \$epName,
+                'url'          => \$epUrl,
+                'issuerid'     => \$oauthIssuerId,
+            ]);
+        } else {
+            \$ep->url          = \$epUrl;
+            \$ep->timemodified = time();
+            \$DB->update_record('oauth2_endpoint', \$ep);
+        }
+    }
+
+    \$mappings = [
+        'username'  => 'username',
+        'email'     => 'email',
+        'firstname' => 'firstname',
+        'lastname'  => 'lastname',
+    ];
+    foreach (\$mappings as \$external => \$internal) {
+        if (!\$DB->record_exists('oauth2_user_field_mapping', ['issuerid' => \$oauthIssuerId, 'internalfield' => \$internal])) {
+            \$DB->insert_record('oauth2_user_field_mapping', (object) [
+                'timecreated'   => time(),
+                'timemodified'  => time(),
+                'usermodified'  => \$user->id,
+                'issuerid'      => \$oauthIssuerId,
+                'externalfield' => \$external,
+                'internalfield' => \$internal,
+            ]);
+        }
+    }
+}
+
 \$site = \$DB->get_record('course', ['id' => 1]);
 
 echo json_encode([
@@ -264,6 +384,7 @@ echo json_encode([
     'token'             => \$tokenValue,
     'functions_count'   => count(\$functions),
     'functions_added'   => \$added,
+    'oauth_issuer_id'   => \$oauthIssuerId,
     'userkey_installed' => \$userkeyInstalled,
 ]);
 PHP;
