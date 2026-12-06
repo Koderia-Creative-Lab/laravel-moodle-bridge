@@ -7,6 +7,8 @@ return [
     'verify_ssl' => (bool) env('MOODLE_VERIFY_SSL', false),
     'sso_path' => env('MOODLE_SSO_PATH', '/auth/userkey/login.php'),
     'service_name' => env('MOODLE_SERVICE_NAME', 'Laravel Portal Bridge'),
+    'default_role_id' => (int) env('MOODLE_DEFAULT_ROLE_ID', 5),
+    'auto_sync_enrollment' => (bool) env('MOODLE_AUTO_SYNC_ENROLLMENT', true),
 
     /*
     |--------------------------------------------------------------------------

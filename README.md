@@ -55,6 +55,19 @@ $grades = Moodle::getCourseGrades($moodleCourseId, $moodleUserId);
 $ssoUrl = Moodle::generateMoodleSsoUrl($student);
 ```
 
+### Automatic Course Registration Enrollment & Unenrollment
+
+Add the `SyncsMoodleEnrollment` trait to your `CourseRegistration` model to automatically enroll on `created` and unenroll on `deleted`:
+
+```php
+use KoderiaCreativeLab\MoodleBridge\Traits\SyncsMoodleEnrollment;
+
+class CourseRegistration extends Model
+{
+    use SyncsMoodleEnrollment;
+}
+```
+
 ## License
 
 MIT
