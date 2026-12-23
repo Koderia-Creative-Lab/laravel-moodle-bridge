@@ -4,8 +4,6 @@ namespace KoderiaCreativeLab\MoodleBridge\Console\Commands;
 
 use Illuminate\Console\Command;
 use KoderiaCreativeLab\MoodleBridge\Services\MoodleService;
-use phpseclib3\Crypt\PublicKeyLoader;
-use phpseclib3\Net\SSH2;
 
 class MoodleSetupCommand extends Command
 {
@@ -36,7 +34,7 @@ class MoodleSetupCommand extends Command
         $webUser     = $this->option('web-user') !== null ? $this->option('web-user') : (string) $this->ask('Run Moodle CLI as OS user (leave blank for current SSH user)', '');
         $serviceUser = trim((string) ($this->option('service-user') ?: $this->ask('Moodle username for Web Service token', 'admin')));
 
-        $ssh = new SSH2($host, $port);
+        $ssh = $this->createSshClient($host, $port);
 
         if ($keyPath) {
             if (!file_exists($keyPath)) {
@@ -44,7 +42,7 @@ class MoodleSetupCommand extends Command
                 return self::FAILURE;
             }
             $passphrase = $this->secret('SSH Key Passphrase (leave blank if none)');
-            $key = PublicKeyLoader::load(file_get_contents($keyPath), $passphrase ?: false);
+            $key = $this->loadPrivateKey(file_get_contents($keyPath), $passphrase ?: false);
             $loggedIn = $ssh->login($sshUser, $key);
         } else {
             $authType = $this->choice('SSH Authentication Method', ['password', 'key'], 'password');
@@ -55,7 +53,7 @@ class MoodleSetupCommand extends Command
                     return self::FAILURE;
                 }
                 $passphrase = $this->secret('SSH Key Passphrase (leave blank if none)');
-                $key = PublicKeyLoader::load(file_get_contents($resolvedKeyPath), $passphrase ?: false);
+                $key = $this->loadPrivateKey(file_get_contents($resolvedKeyPath), $passphrase ?: false);
                 $loggedIn = $ssh->login($sshUser, $key);
             } else {
                 $password = $this->secret('SSH Password');
@@ -388,6 +386,40 @@ echo json_encode([
     'userkey_installed' => \$userkeyInstalled,
 ]);
 PHP;
+    }
+
+    /**
+     * Instantiate an SSH2 client compatible with phpseclib v3 and v4.
+     *
+     * @return \phpseclib4\Net\SSH2|\phpseclib3\Net\SSH2
+     */
+    protected function createSshClient(string $host, int $port): object
+    {
+        if (class_exists(\phpseclib4\Net\SSH2::class)) {
+            return new \phpseclib4\Net\SSH2($host, $port);
+        }
+
+        if (class_exists(\phpseclib3\Net\SSH2::class)) {
+            return new \phpseclib3\Net\SSH2($host, $port);
+        }
+
+        throw new \RuntimeException('Neither phpseclib v4 nor v3 SSH2 class is available.');
+    }
+
+    /**
+     * Load an SSH private key using phpseclib v3 or v4.
+     */
+    protected function loadPrivateKey(string $keyContents, string|false $passphrase = false): object
+    {
+        if (class_exists(\phpseclib4\Crypt\PublicKeyLoader::class)) {
+            return \phpseclib4\Crypt\PublicKeyLoader::load($keyContents, $passphrase);
+        }
+
+        if (class_exists(\phpseclib3\Crypt\PublicKeyLoader::class)) {
+            return \phpseclib3\Crypt\PublicKeyLoader::load($keyContents, $passphrase);
+        }
+
+        throw new \RuntimeException('Neither phpseclib v4 nor v3 PublicKeyLoader class is available.');
     }
 
     protected function writeEnvValues(array $values): void
